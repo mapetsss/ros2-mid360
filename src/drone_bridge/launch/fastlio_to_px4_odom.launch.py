@@ -13,7 +13,7 @@ def generate_launch_description():
             'output_topic': '/mavros/odometry/out',
             'parent_frame': 'odom',
             'child_frame': 'base_link',
-            'parent_yaw_deg': 194.6,
+            'parent_yaw_deg': 157.5,
             'body_to_base_roll_deg': 0.0,
             'body_to_base_pitch_deg': 0.0,
             'body_to_base_yaw_deg': 0.0,

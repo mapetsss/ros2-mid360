@@ -17,6 +17,9 @@ def generate_launch_description():
             'body_to_base_roll_deg': 0.0,
             'body_to_base_pitch_deg': 0.0,
             'body_to_base_yaw_deg': 0.0,
+            'min_position_stddev_m': 0.05,
+            'min_orientation_stddev_rad': 0.10,
+            'min_yaw_stddev_rad': 0.15,
         }],
     )
     odom_to_odom_ned_tf = Node(

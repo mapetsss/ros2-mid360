@@ -1,0 +1,244 @@
+FAST-LIO -> MAVROS ODOMETRY -> PX4 EKF2 首阶段接通说明
+=======================================================
+
+日期: 2026-05-28
+目标: 地面完成外部里程计进入 PX4 EKF2 的验证，为后续 Position 定点测试做准备。
+范围: 当前不处理 Offboard、不启用视觉速度融合、不以 10 Hz 输出作为起飞验收结论。
+
+一、采用的数据路径
+------------------
+
+  /Odometry                    nav_msgs/msg/Odometry (FAST-LIO)
+      camera_init -> body
+        |
+        v
+  drone_bridge/bridge_node
+        |
+        v
+  /mavros/odometry/out         nav_msgs/msg/Odometry
+      odom -> base_link
+        |
+        v
+  MAVROS odometry plugin -> MAVLink ODOMETRY -> PX4 vehicle_visual_odometry
+        |
+        v
+  PX4 EKF2 external vision fusion
+
+MAVROS ROS 侧输入保持 ROS 约定的 ENU/FLU 语义，由 MAVROS 转换给 PX4
+使用的 NED/FRD 表达。桥接节点不再把数据手工翻转成所谓 PX4 机体系。
+
+二、桥接节点当前假设
+--------------------
+
+文件:
+  /home/banana/fastlio_ws/src/drone_bridge/drone_bridge/odom_to_mavros.py
+
+默认参数:
+
+  parent_frame:                odom
+  child_frame:                 base_link
+  parent_yaw_deg:              0.0
+  body_to_base_roll_deg:       0.0
+  body_to_base_pitch_deg:      0.0
+  body_to_base_yaw_deg:        0.0
+
+默认值表示首轮地面验证暂按以下条件处理:
+
+  1. FAST-LIO 初始局部世界 frame 可作为本地 odom。
+  2. FAST-LIO body 的轴向与飞机 ROS base_link (前、左、上) 一致。
+  3. 雷达/IMU 相对机体参考点的平移杆臂暂不在桥接中补偿。
+
+第 2 条必须在解锁前通过手持运动确认。若 MID360/IMU 的安装轴向与飞机
+不一致，应修改 launch 中 body_to_base_* 参数，不能通过飞行试错判断。
+
+桥接只提供当前可靠的 pose。由于 FAST-LIO 的 /Odometry 尚未发布已验证的
+机体系 twist，桥接将 twist 置为 NaN，并将 twist covariance 设置为很大值。
+PX4 端不得启用外部视觉速度融合。
+
+三、构建和启动
+--------------
+
+构建桥接包:
+
+  cd /home/banana/fastlio_ws
+  source /opt/ros/humble/setup.bash
+  colcon build --packages-select drone_bridge
+
+已有 Livox 和 FAST-LIO 按原总结启动后，启动桥接:
+
+  source /home/banana/fastlio_ws/install/setup.bash
+  ros2 launch drone_bridge fastlio_to_px4_odom.launch.py
+
+启动 MAVROS，串口路径和波特率需以实际飞控连接为准。例如 PX4 默认入口:
+
+  source /opt/ros/humble/setup.bash
+  ros2 launch mavros px4.launch fcu_url:=/dev/ttyACM0:57600
+
+桥接只发布一个 PX4 外部里程计入口:
+
+  /mavros/odometry/out
+
+不要再同时运行旧的 /mavros/vision_pose/pose_cov 转发节点。
+
+四、PX4 1.15.2 首阶段 EKF2 参数
+-------------------------------
+
+已发现参数导出:
+  /home/banana/Downloads/15para.params
+
+该文件标记:
+  Version: PX4 1.15.2 dev
+
+其中与本阶段相关的现有参数:
+
+  EKF2_EN          = 1
+  EKF2_EV_CTRL     = 9
+  EKF2_EV_DELAY    = 80
+  EKF2_EV_NOISE_MD = 0
+  EKF2_EV_POS_X    = 0
+  EKF2_EV_POS_Y    = 0
+  EKF2_EV_POS_Z    = 0
+  EKF2_HGT_REF     = 2
+  EKF2_GPS_CTRL    = 0
+
+EKF2_EV_CTRL = 9 已符合首阶段策略:
+
+  bit 0: 融合外部水平位置
+  bit 3: 融合外部 yaw
+  不融合视觉高度
+  不融合视觉速度
+
+首次验证建议将:
+
+  EKF2_EV_NOISE_MD = 1
+
+原因: 首阶段优先使用 PX4 参数侧的固定观测噪声，而不是依赖仍需通过日志
+验证的 FAST-LIO pose covariance。待坐标、延迟和创新量验证后，可再评估
+是否恢复为 0 以使用消息 covariance。
+
+本阶段保持:
+
+  EKF2_EV_CTRL  = 9
+  EKF2_EV_POS_* = 0
+
+注意: EKF2_EV_POS_* = 0 仅用于地面首次接通。如果雷达/IMU 相对飞机重心
+偏移明显，进入上桨定点测试前必须填入实际偏移。
+
+当前 EKF2_HGT_REF = 2 表示高度参考为距离传感器，与“暂不融合视觉高度”
+并不冲突，但应确认飞机实际装有可用且朝下工作的距离传感器；否则后续需
+单独确定高度来源，不应在本次横向位置/yaw 接通时混合调整。
+
+五、地面接通验收
+----------------
+
+确认 ROS 数据已到 MAVROS:
+
+  ros2 topic hz /mavros/odometry/out
+  ros2 topic echo /mavros/odometry/out --once
+
+预期:
+
+  header.frame_id: odom
+  child_frame_id: base_link
+  pose 随 FAST-LIO 运动变化
+  twist 字段为 nan
+
+连接 PX4 后，在 QGroundControl MAVLink Inspector 或 PX4 shell 中观察:
+
+  vehicle_visual_odometry
+  vehicle_local_position
+  estimator_status_flags
+  estimator_innovation_test_ratios
+
+手持整机进行方向测试，使用 PX4 的本地 NED 观测定义:
+
+  机头方向前推: local x / North 方向增加
+  机体右移:     local y / East 方向增加
+  整机向上抬:   local z / Down 方向减小
+  原地偏航:     yaw 方向正确，水平位置不产生明显跳跃
+  静止不动:     外部位置稳定，EKF2 不持续拒绝融合
+
+只有 vehicle_visual_odometry 可见且 EKF2 状态显示外部水平位置与 yaw
+已进入融合，才算完成“到 EKF2 融合”的地面目标。
+
+六、当前不纳入本阶段的事项
+--------------------------
+
+  1. 用 IMU 传播将外部里程计提升至 PX4 建议的 30 至 50 Hz。
+  2. 测量并配置 EKF2_EV_POS_X/Y/Z 平移杆臂。
+  3. 融合视觉高度或视觉速度。
+  4. Position 起飞定点和 Offboard 控制。
+
+上述事项可以不阻断 ROS -> MAVROS -> PX4 -> EKF2 的地面接通检查，但
+频率与明显杆臂偏移在进入实际定点飞行之前仍必须处理。
+
+七、官方依据
+------------
+
+PX4 External Position Estimation:
+  https://docs.px4.io/main/en/ros/external_position_estimation
+
+PX4 Visual Inertial Odometry:
+  https://docs.px4.io/main/en/computer_vision/visual_inertial_odometry
+
+PX4 Parameter Reference:
+  https://docs.px4.io/main/en/advanced_config/parameter_reference
+
+MAVROS odometry plugin:
+  https://github.com/mavlink/mavros/blob/ros2/mavros_extras/src/plugins/odom.cpp
+
+八、2026-05-28 已连接飞控只读地面检查记录
+---------------------------------------
+
+安全边界:
+
+  本次检查始终保持未解锁，仅执行 ROS/MAVROS 状态与参数读取。
+  未调用 /mavros/cmd/arming，未发送 setpoint，未写入 PX4 参数。
+
+链路状态:
+
+  MAVROS 串口: /dev/ttyUSB0:921600
+  /mavros/state:
+    connected: true
+    armed: false
+    mode: AUTO.LOITER
+
+  /mavros/odometry/out:
+    发布节点: /fastlio_to_mavros_odometry
+    订阅节点: /mavros/odometry
+    实测频率: 约 10 至 11 Hz
+    frame_id: odom
+    child_frame_id: base_link
+    twist linear/angular: nan
+
+  /mavros/vision_pose/pose_cov:
+    Publisher count: 0
+    未发现旧视觉位姿路径同时注入。
+
+连接飞控的当前参数缓存读取结果:
+
+  EKF2_EV_CTRL     = 9
+  EKF2_EV_NOISE_MD = 1
+  EKF2_EV_DELAY    = 0.0
+  EKF2_EV_POS_X    = 0.0
+  EKF2_EV_POS_Y    = 0.0
+  EKF2_EV_POS_Z    = 0.0
+  EKF2_GPS_CTRL    = 0
+  EKF2_HGT_REF     = 0
+
+其中 EKF2_EV_NOISE_MD = 1 已达到首次接通建议。注意，连接飞控当前读取的
+EKF2_EV_DELAY = 0.0 与 EKF2_HGT_REF = 0，与此前参数导出文件中的 80 和 2
+不同。本次没有写入参数；应以连接飞控的当前值作为后续检查基线，并在改变
+延迟或高度参考前单独确认目的和传感器条件。
+
+可见的估计器回传:
+
+  /mavros/estimator_status 中 attitude、horizontal velocity、horizontal
+  relative/absolute position 标志为 true；/mavros/local_position/odom
+  有持续回传。
+
+上述回传证明飞控通信在线且桥接数据已送入 MAVROS odometry 插件，但这些
+ROS 主题本身不能区分 EKF2 当前使用的水平位置/yaw 来源。因此仍需在全程
+未解锁状态下，通过 QGroundControl MAVLink Inspector 或 PX4 shell 观察
+vehicle_visual_odometry、estimator_status_flags 和创新量，并配合手持整机
+方向测试，才能确认外部水平位置与 yaw 已实际进入融合。

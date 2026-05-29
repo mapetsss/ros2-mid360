@@ -1,0 +1,136 @@
+FAST-LIO 到 PX4 EKF2 地面接通总结
+=================================
+
+日期: 2026-05-28
+
+一、完成结论
+------------
+
+本阶段已完成外部里程计到 PX4 EKF2 的地面闭环接通。实际链路为:
+
+  Livox 雷达
+    -> FAST-LIO /Odometry
+    -> drone_bridge /mavros/odometry/out
+    -> MAVROS odometry plugin
+    -> MAVLink ODOMETRY
+    -> PX4 vehicle_visual_odometry
+    -> EKF2 外部水平位置 + 外部 yaw 融合
+
+全程不需要解锁飞控。本次验证中未执行解锁、起飞、Offboard 或电机相关操作。
+
+二、ROS 侧验证
+--------------
+
+已确认 /Odometry 与 /mavros/odometry/out 跟随一致。当前桥接坐标修正参数均为
+0，因此桥接前后位置和姿态应同轴同方向变化。向上抬整机时，ROS 侧两者的
+z 都应增加。
+
+桥接输出:
+
+  frame_id: odom
+  child_frame_id: base_link
+  twist: nan
+
+twist 置为 nan 是设计行为，用于避免 PX4 融合尚未验证的外部速度。
+
+三、PX4 侧验证
+--------------
+
+PX4 NSH/QGroundControl MAVLink Console 中已确认:
+
+  vehicle_visual_odometry 已发布
+  estimator_status_flags.cs_ev_pos = True
+  estimator_status_flags.cs_ev_yaw = True
+  reject_hor_pos = False
+  reject_yaw = False
+  cs_ev_yaw_fault = False
+  estimator_aid_src_ev_yaw.fused = True
+  innovation_rejected = False
+  estimator_innovation_test_ratios.ev_hpos 很小
+
+这说明 PX4 已收到 MAVLink ODOMETRY，并且 EKF2 已接纳外部水平位置和外部
+yaw。手持整机前后、左右、上下、偏航检查也已通过。PX4 侧使用 NED 坐标，
+所以上抬时 vehicle_local_position/vehicle_visual_odometry 的 z 应减小。
+
+四、当前边界
+------------
+
+本阶段完成的是:
+
+  外部水平位置融合
+  外部 yaw 融合
+
+当前仍未完成:
+
+  视觉高度融合
+  视觉速度融合
+  完整 Position 起飞验收
+  Offboard 控制验证
+  上桨测试
+
+需要特别注意:
+
+  cs_ev_hgt = False
+  cs_ev_vel = False
+  cs_fake_hgt = True
+
+也就是说，高度来源仍需在后续阶段单独确定，不能把本次结论等同于可直接
+起飞定点。
+
+五、常用启动顺序
+----------------
+
+每个 launch 建议单独开终端:
+
+  source /opt/ros/humble/setup.bash
+  source /home/banana/fastlio_ws/install/setup.bash
+
+  ros2 launch livox_ros_driver2 msg_MID360_launch.py
+  ros2 launch fast_lio mapping.launch.py config_file:=mid360.yaml
+  ros2 launch drone_bridge fastlio_to_px4_odom.launch.py
+  ros2 launch mavros px4.launch fcu_url:=/dev/ttyUSB0:921600
+
+六、常用检查命令
+----------------
+
+ROS 侧:
+
+  ros2 topic hz /Odometry
+  ros2 topic hz /mavros/odometry/out
+  ros2 topic echo /Odometry --no-arr
+  ros2 topic echo /mavros/odometry/out --no-arr
+  ros2 topic info /mavros/odometry/out -v
+  ros2 topic echo /mavros/state --once
+
+PX4 侧:
+
+  listener vehicle_visual_odometry 5
+  listener estimator_status_flags 5
+  listener estimator_aid_src_ev_pos 5
+  listener estimator_aid_src_ev_yaw 5
+  listener estimator_innovation_test_ratios 5
+  listener vehicle_local_position 5
+
+七、局域网 ROS 2 话题发现问题
+-----------------------------
+
+其他 Linux 主机看不到话题时，优先排查 DDS 跨主机发现，而不是桥接代码。
+本机发现的风险点:
+
+  ROS_LOCALHOST_ONLY = 0
+  RMW = rmw_fastrtps_cpp
+  有两个活动网段: 192.168.2.50 和 192.168.1.120
+  UFW 防火墙 active
+
+建议排查:
+
+  两机互 ping
+  ROS_DOMAIN_ID 一致
+  ROS_LOCALHOST_ONLY=0
+  RMW_IMPLEMENTATION 一致
+  临时关闭 UFW 测试
+  测试时只保留同网段网卡
+  先订阅 /Odometry 或 /mavros/odometry/out
+
+/livox/lidar 是 livox_ros_driver2/msg/CustomMsg，自定义消息在其他机器上需要
+安装并 source 对应工作区；标准 Odometry 话题更适合做跨主机连通性测试。

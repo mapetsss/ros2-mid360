@@ -1,0 +1,277 @@
+Livox MID360 + FAST-LIO ROS 2 故障复盘与运行说明
+===================================================
+
+日期: 2026-05-27
+环境: Ubuntu / ROS 2 Humble / livox_ros_driver2 1.2.6 / FAST_LIO_ROS2
+雷达地址: 192.168.2.154
+雷达网口: enp1s0, 主机地址 192.168.2.50/24
+
+一、最终可用状态
+----------------
+
+已验证的消息链路:
+
+  /livox/lidar       livox_ros_driver2/msg/CustomMsg   约 10 Hz
+  /livox/imu         sensor_msgs/msg/Imu               约 200 Hz
+  /Odometry          nav_msgs/msg/Odometry             约 10 Hz
+  /cloud_registered  sensor_msgs/msg/PointCloud2       约 10 Hz
+
+FAST-LIO 已能够完成 IMU 初始化和地图 kdtree 初始化，并输出实时里程计。
+
+二、最终修改
+------------
+
+1. MID360 网络配置修复
+
+文件:
+  /home/banana/fastlio_ws/src/livox_ros_driver2/config/MID360_config.json
+
+有效配置使用单播接收:
+
+  "host_ip"        : "192.168.2.50"
+  "point_data_port": 56301
+  "imu_data_port"  : 56401
+  "lidar_ip"       : ["192.168.2.154"]
+
+已删除错误项:
+
+  "multicast_ip"   : "224.1.1.5"
+
+原因: 抓包确认 MID360 实际发送的是单播:
+
+  192.168.2.154:56300 -> 192.168.2.50:56301  点云
+  192.168.2.154:56400 -> 192.168.2.50:56401  IMU
+
+旧配置却让驱动监听 224.1.1.5:56301/56401，因此网线上有数据但驱动
+收不到可处理的数据。
+
+2. 防火墙放行
+
+UFW 曾直接阻断雷达包，日志证据:
+
+  [UFW BLOCK] SRC=192.168.2.154 DST=192.168.2.50
+              PROTO=UDP SPT=56300 DPT=56301
+
+已执行的放行规则通过 ufw 写入持久配置，重启后仍生效:
+
+  sudo ufw allow in on enp1s0 from 192.168.2.154 to 192.168.2.50 proto udp comment 'Livox MID360'
+  sudo ufw allow in on enp1s0 from 192.168.2.154 proto udp comment 'Livox MID360 status'
+
+第二条用于允许设备状态/控制回包，使驱动能够完成 MID360 握手。
+
+3. 驱动启动顺序容错
+
+文件:
+  /home/banana/fastlio_ws/src/livox_ros_driver2/src/lds.cpp
+
+问题: 原始驱动实时接收路径收到真实点云后只入队，不会把设备状态设置为
+Sampling。若主机启动驱动时雷达已经在连续工作，而 SDK 未产生一次设备信息
+变化回调，发布线程会永远跳过已接收的数据，必须人工重启雷达才能恢复。
+
+修复: 对已匹配配置设备的实时点云包，将 connect_state 设置为
+kConnectStateSampling 后入队。收到数据本身即证明该雷达处于采样状态。
+这让下一次主机重启后的启动不再依赖给 MID360 再断电一次。
+
+三、重启后的正常启动步骤
+------------------------
+
+确保 MID360 网线和电源正常连接。enp1s0 由 netplan/systemd-networkd
+管理，本次运行已验证链路恢复时可以得到 192.168.2.50。
+
+终端 1:
+
+  source /home/banana/fastlio_ws/install/setup.bash
+  ros2 launch livox_ros_driver2 msg_MID360_launch.py
+
+终端 2:
+
+  source /home/banana/fastlio_ws/install/setup.bash
+  ros2 launch fast_lio mapping.launch.py config_file:=mid360.yaml
+
+无需再次修改 JSON、重加 UFW 规则或重启雷达。
+
+快速健康检查:
+
+  ip -brief address show enp1s0
+  ping -c 2 -I enp1s0 192.168.2.154
+  /home/banana/fastlio_ws/tools/monitor_mid360_fastlio.sh rates 5
+
+预期:
+
+  enp1s0 包含 192.168.2.50/24
+  MID360 可以 ping 通
+  /livox/lidar 约 10 Hz, /livox/imu 约 200 Hz
+  /Odometry 与 /cloud_registered 均约 10 Hz
+
+四、观测输入输出的脚本
+----------------------
+
+脚本:
+  /home/banana/fastlio_ws/tools/monitor_mid360_fastlio.sh
+
+用法:
+
+  /home/banana/fastlio_ws/tools/monitor_mid360_fastlio.sh status
+  /home/banana/fastlio_ws/tools/monitor_mid360_fastlio.sh rates 5
+  /home/banana/fastlio_ws/tools/monitor_mid360_fastlio.sh sample
+  /home/banana/fastlio_ws/tools/monitor_mid360_fastlio.sh all 5
+
+说明:
+
+  status  查看节点、话题类型和关键话题的发布/订阅连接。
+  rates   查看雷达输出、算法输入处理结果和算法输出频率。
+  sample  只打印关键字段样本，避免将整帧点云打满终端。
+  all     执行完整的只读观测流程。
+
+五、问题分析过程与每个故障的处理
+------------------------------
+
+1. ros2 topic type 首次报 !rclpy.ok()
+
+现象:
+  ros2 topic type /livox/lidar 抛出 xmlrpc.client.Fault:
+  RuntimeError: !rclpy.ok()
+
+分析:
+  ros2 topic list 与 ros2 node list 在同一位置同样失败，而
+  ros2 daemon status 仍显示 daemon 存活，说明是 ROS 2 CLI daemon
+  的内部 rclpy 上下文已失效，并非话题类型错误。
+
+处理:
+  ros2 daemon stop
+  ros2 daemon start
+
+结果:
+  图查询恢复，可继续定位真实数据链问题。
+
+2. 驱动与 FAST-LIO 是否消息类型不匹配
+
+核查结果:
+  msg_MID360_launch.py 使用 xfer_format = 1，发布 Livox CustomMsg。
+  mid360.yaml 订阅 /livox/lidar 与 /livox/imu，且 lidar_type = 1。
+  FAST-LIO 代码在该类型下订阅 livox_ros_driver2/msg/CustomMsg。
+
+结论:
+  topic 名称与消息类型原本就是正确的，不应修改 FAST-LIO 输入配置。
+
+3. FAST-LIO 最初未实际并行运行
+
+现象:
+  一个终端内先执行前台 ros2 launch livox_ros_driver2，再写下一行
+  ros2 launch fast_lio。第一条 launch 未结束时，第二条不会执行。
+
+处理:
+  使用两个终端并行运行驱动与算法。
+
+4. 雷达可达但 ROS 话题无 Publisher
+
+证据:
+  主机 enp1s0 为 192.168.2.50/24，192.168.2.154 可 ping 通。
+  驱动进程存活，FAST-LIO 订阅存在，但 /livox/lidar 与 /livox/imu
+  Publisher count 均为 0。
+
+进一步抓包:
+  tcpdump 显示雷达持续向 192.168.2.50:56301/56401 单播发送。
+  ss 显示驱动却监听 224.1.1.5:56301/56401。
+
+处理:
+  从 MID360_config.json 删除 multicast_ip，恢复单播监听。
+
+5. 单播监听正确后仍无发布
+
+证据:
+  ss 已显示驱动监听 192.168.2.50:56301/56401。
+  journalctl -k 显示 UFW BLOCK 来自 192.168.2.154 的 UDP 点云包。
+
+处理:
+  放行仅来自 MID360、仅进入雷达接口的 UDP 报文。
+
+结果:
+  内核 UDP 接收计数快速增加，驱动建立点云数据队列。
+
+6. 收到点云仍等待重启雷达
+
+现象:
+  驱动已有数据队列但没有话题发布；雷达重启并完成状态握手后才发布。
+
+代码定位:
+  lddc.cpp 发布线程只处理 connect_state == kConnectStateSampling。
+  lds.cpp 的 StoragePointData 原本没有设置该状态；只有状态回调或
+  LVX 回放路径会设置 Sampling。
+
+处理:
+  补强实时点云路径：收到来自已配置雷达的点云即设置 Sampling。
+
+结果:
+  避免未来启动时因错过状态变化回调而要求人工重启 MID360。
+
+7. 最终不重启雷达回归验证
+
+验证方式:
+  在 MID360 已经上电并持续发送数据的状态下，确保没有旧 ROS 节点运行，
+  仅启动重新编译安装后的 livox_ros_driver2；启动驱动后不再次重启雷达，
+  再启动 FAST-LIO。
+
+验证结果:
+
+  enp1s0 自动恢复 192.168.2.50/24，192.168.2.154 ping 通过。
+  驱动单独启动后直接创建 /livox/lidar 与 /livox/imu Publisher。
+  journalctl 中没有新的 SRC=192.168.2.154 UFW BLOCK 记录。
+  FAST-LIO 成功完成 IMU Initial Done 与 Initialize the map kdtree。
+
+监控脚本实测:
+
+  /livox/lidar       9.998 Hz
+  /livox/imu       200.009 Hz
+  /Odometry         10.008 Hz
+  /cloud_registered 10.099 Hz
+
+采样结果:
+
+  /livox/lidar point_num:        19968
+  /cloud_registered width:        2758
+  /Odometry pose.pose.position:  (-0.005820, -0.005853, 0.018402)
+
+结论:
+  已验证下一次按正常顺序为 MID360 供电、刷新 ROS 工作区环境并启动驱动
+  与算法即可运行，不再需要删除组播配置、补防火墙规则或为触发驱动状态
+  而再次重启雷达。
+
+六、补充说明
+------------
+
+1. DDS 组播与异机 RViz
+
+UFW 日志中仍可出现本机 ROS 2 DDS 发往 239.255.0.1:7400 的发现报文
+被阻止。当前 Livox driver 与 FAST-LIO 在同一台机器运行，链路已验证
+正常，不影响本机建图。
+
+若将来在另一台电脑运行 RViz 或 ros2 topic list，需要让远端机器通过
+DDS 发现本机话题，届时再按实际网卡、ROS_DOMAIN_ID 与 DDS 配置放行
+相应通信范围，不建议现在开放不必要的局域网入口。
+
+2. Livox driver 退出时的清理异常
+
+本次手动 Ctrl-C 结束驱动时曾看到 SDK 完成 Deinit 后进程以 -7 退出。
+该现象发生在关停清理阶段，不影响已经验证成功的启动与数据运行链路；
+如后续需要长期无人值守的自动拉起/优雅退出服务，可单独继续修复退出路径。
+
+3. 测频命令结束时的 ROS 2 提示
+
+使用 timeout 限定 ros2 topic hz 的观测时间时，查询进程结束阶段可能打印
+wait set/context invalid 类提示。这是观测命令被限时终止后的清理信息，
+本次同时测得稳定频率且节点持续运行，不属于驱动或 FAST-LIO 数据故障。
+
+4. 构建输出提示
+
+重新构建 livox_ros_driver2 成功完成，源码 lds.cpp 已重编译且共享库已
+安装至 install/livox_ros_driver2/lib/liblivox_ros_driver2.so。构建日志中
+APR 的 include/library 信息被 colcon 归入 stderr 输出，但没有编译或
+安装失败。
+
+5. 网卡地址与重启持久性
+
+当前 enp1s0 由 netplan 生成的 systemd-networkd 配置管理。实测在雷达
+断电再上电、链路重新建立后，主机自动恢复 192.168.2.50/24，并立即可
+连接 192.168.2.154。UFW 的 allow 命令写入持久规则。这为下一次机器
+重启后的正常启动提供了系统配置基础。

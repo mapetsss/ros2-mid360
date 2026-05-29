@@ -196,8 +196,9 @@ class OdomBridge(Node):
             self.min_yaw_variance,
         )
 
+        # WARNING: External vision velocity is intentionally not fused.
+        # Keep EKF2_EV_CTRL = 11.
         # FAST-LIO currently does not publish a validated body-frame velocity.
-        # EKF2_EV_CTRL must keep external-vision velocity fusion disabled.
         target.twist.twist.linear.x = float('nan')
         target.twist.twist.linear.y = float('nan')
         target.twist.twist.linear.z = float('nan')

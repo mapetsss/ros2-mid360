@@ -28,7 +28,9 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'bridge_node = drone_bridge.odom_to_mavros:main'
+            'bridge_node = drone_bridge.odom_to_mavros:main',
+            'px4_ekf2_velocity_monitor = '
+            'drone_bridge.px4_ekf2_velocity_monitor:main',
         ],
     },
 )

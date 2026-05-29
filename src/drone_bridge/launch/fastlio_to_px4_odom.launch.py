@@ -35,4 +35,24 @@ def generate_launch_description():
             '--child-frame-id', 'odom_ned',
         ],
     )
-    return LaunchDescription([bridge_node, odom_to_odom_ned_tf])
+    base_link_to_base_link_frd_tf = Node(
+        package='tf2_ros',
+        executable='static_transform_publisher',
+        name='base_link_to_base_link_frd_tf',
+        arguments=[
+            '--x', '0',
+            '--y', '0',
+            '--z', '0',
+            '--qx', '1',
+            '--qy', '0',
+            '--qz', '0',
+            '--qw', '0',
+            '--frame-id', 'base_link',
+            '--child-frame-id', 'base_link_frd',
+        ],
+    )
+    return LaunchDescription([
+        bridge_node,
+        odom_to_odom_ned_tf,
+        base_link_to_base_link_frd_tf,
+    ])

@@ -1,0 +1,304 @@
+FAST-LIO / Livox MID360 / PX4 EKF2 工程完整链路总结
+====================================================
+
+日期: 2026-05-29
+
+一、工程位置
+------------
+
+主工作区:
+
+  /home/banana/fastlio_ws
+
+当前工程是一条 MID360 雷达外部里程计接入 PX4 EKF2 的链路。
+
+
+二、总体链路
+------------
+
+  Livox MID360
+    -> UDP 网络数据
+    -> livox_ros_driver2
+    -> /livox/lidar, /livox/imu
+    -> FAST-LIO
+    -> /Odometry
+    -> drone_bridge
+    -> /mavros/odometry/out
+    -> MAVROS odometry plugin
+    -> MAVLink ODOMETRY
+    -> PX4 vehicle_visual_odometry
+    -> PX4 EKF2
+    -> 外部水平位置 + 外部 yaw 融合
+
+
+三、雷达驱动层
+--------------
+
+入口文件:
+
+  /home/banana/fastlio_ws/src/livox_ros_driver2/launch_ROS2/msg_MID360_launch.py
+
+配置文件:
+
+  /home/banana/fastlio_ws/src/livox_ros_driver2/config/MID360_config.json
+
+当前配置:
+
+  本机 IP: 192.168.2.50
+  雷达 IP: 192.168.2.154
+  点云端口: 56300/56301
+  IMU 端口: 56400/56401
+  发布频率: 10Hz
+  数据格式: Livox CustomMsg
+
+启动命令:
+
+  ros2 launch livox_ros_driver2 msg_MID360_launch.py
+
+输出话题:
+
+  /livox/lidar    livox_ros_driver2/msg/CustomMsg, 约 10Hz
+  /livox/imu      sensor_msgs/msg/Imu, 约 200Hz
+
+
+四、FAST-LIO 里程计层
+---------------------
+
+入口文件:
+
+  /home/banana/fastlio_ws/src/FAST_LIO_ROS2/launch/mapping.launch.py
+
+配置文件:
+
+  /home/banana/fastlio_ws/src/FAST_LIO_ROS2/config/mid360.yaml
+
+FAST-LIO 订阅:
+
+  /livox/lidar
+  /livox/imu
+
+关键参数:
+
+  lidar_type: 1
+  scan_line: 4
+  scan_rate: 10
+  blind: 0.5
+  extrinsic_est_en: false
+  extrinsic_T: [-0.011, -0.02329, 0.04412]
+  extrinsic_R: identity
+
+启动命令:
+
+  ros2 launch fast_lio mapping.launch.py config_file:=mid360.yaml rviz:=false
+
+输出话题:
+
+  /Odometry
+  /cloud_registered
+  /cloud_registered_body
+  /path
+  /tf
+
+
+五、drone_bridge 桥接层
+-----------------------
+
+核心代码:
+
+  /home/banana/fastlio_ws/src/drone_bridge/drone_bridge/odom_to_mavros.py
+
+Launch 文件:
+
+  /home/banana/fastlio_ws/src/drone_bridge/launch/fastlio_to_px4_odom.launch.py
+
+桥接功能:
+
+  订阅 /Odometry
+  发布 /mavros/odometry/out
+  将 frame_id 设置为 odom
+  将 child_frame_id 设置为 base_link
+  按参数修正 parent yaw 与 body 到 base_link 的姿态关系
+  将 twist 全部置为 NaN
+  将 twist covariance 置为大值
+
+当前桥接修正参数:
+
+  parent_yaw_deg: 0.0
+  body_to_base_roll_deg: 0.0
+  body_to_base_pitch_deg: 0.0
+  body_to_base_yaw_deg: 0.0
+
+也就是说，当前桥接前后位置和姿态基本同轴传递。
+
+桥接输出:
+
+  /mavros/odometry/out
+
+桥接输出格式:
+
+  frame_id: odom
+  child_frame_id: base_link
+  twist: NaN
+
+twist 置为 NaN 是设计行为，用于避免 PX4 融合尚未验证的外部速度。
+
+Launch 中同时发布静态 TF:
+
+  odom -> odom_ned
+
+该 TF 供 MAVROS odometry plugin 使用。没有它时，MAVROS 会报:
+
+  ODOM: Ex: "odom_ned" passed to lookupTransform argument target_frame does not exist
+
+启动命令:
+
+  ros2 launch drone_bridge fastlio_to_px4_odom.launch.py
+
+
+六、MAVROS 到 PX4 层
+--------------------
+
+启动命令:
+
+  ros2 launch mavros px4.launch fcu_url:=/dev/ttyUSB0:921600
+
+MAVROS 订阅:
+
+  /mavros/odometry/out
+
+MAVROS odometry plugin 将 ROS Odometry 转成:
+
+  MAVLink ODOMETRY
+
+PX4 接收后进入:
+
+  vehicle_visual_odometry
+
+随后由 EKF2 融合。
+
+
+七、PX4 EKF2 当前融合边界
+-------------------------
+
+当前阶段已经完成:
+
+  外部水平位置融合
+  外部 yaw 融合
+
+当前仍未完成或未确认:
+
+  外部视觉高度融合
+  外部视觉速度融合
+  完整 Position 起飞验收
+  Offboard 控制验证
+  上桨测试
+
+典型状态边界:
+
+  cs_ev_pos = True
+  cs_ev_yaw = True
+  cs_ev_vel = False
+  cs_ev_hgt = False
+
+所以当前工程适合做:
+
+  雷达水平定点 + yaw 辅助
+
+但不能直接等同于:
+
+  完整三维视觉定位定高
+
+
+八、常用启动顺序
+----------------
+
+每个 launch 建议单独开终端。
+
+每个终端先执行:
+
+  source /opt/ros/humble/setup.bash
+  source /home/banana/fastlio_ws/install/setup.bash
+
+然后依次启动:
+
+  ros2 launch livox_ros_driver2 msg_MID360_launch.py
+  ros2 launch fast_lio mapping.launch.py config_file:=mid360.yaml rviz:=false
+  ros2 launch drone_bridge fastlio_to_px4_odom.launch.py
+  ros2 launch mavros px4.launch fcu_url:=/dev/ttyUSB0:921600
+
+
+九、常用检查命令
+----------------
+
+ROS 侧:
+
+  ros2 topic hz /livox/lidar
+  ros2 topic hz /livox/imu
+  ros2 topic hz /Odometry
+  ros2 topic hz /mavros/odometry/out
+  ros2 topic echo /Odometry --no-arr
+  ros2 topic echo /mavros/odometry/out --no-arr
+  ros2 topic info /mavros/odometry/out -v
+  ros2 topic echo /mavros/state --once
+
+PX4 侧:
+
+  listener vehicle_visual_odometry 5
+  listener estimator_status_flags 5
+  listener estimator_aid_src_ev_pos 5
+  listener estimator_aid_src_ev_yaw 5
+  listener estimator_innovation_test_ratios 5
+  listener vehicle_local_position 5
+
+
+十、最近一次数据可靠性验证结果
+------------------------------
+
+实测频率:
+
+  /livox/lidar: 约 10Hz
+  /livox/imu: 约 200Hz
+  /Odometry: 约 10Hz
+  /cloud_registered: 约 10Hz
+
+20 秒静止统计:
+
+  /Odometry 漂移: 约 0.0018 m
+  /mavros/odometry/out 漂移: 约 0.0020 m
+  xyz 波动范围: 约 3-5 mm
+  四元数范数: 1.000000
+  时间戳倒退: 0
+  桥接输出 twist: NaN
+
+MAVROS 状态验证:
+
+  connected: true
+  armed: false
+
+验证过程中未执行解锁、起飞、Offboard、模式切换或电机相关操作。
+
+
+十一、下一步建议
+----------------
+
+下一步调雷达定点时，不建议直接上来调参数或上天。
+
+推荐顺序:
+
+  1. 不上桨、不解锁，启动完整链路。
+  2. 手持整机做前后、左右、上下、偏航方向检查。
+  3. 确认 PX4 local position 与 vehicle_visual_odometry 方向正确。
+  4. 确认 EKF2 没有 reject external vision position/yaw。
+  5. 再做低高度 Position 模式悬停验收。
+  6. 根据飞行 log 再调 MPC 位置控制参数。
+
+一句话总结:
+
+  MID360 原始点云/IMU
+    -> Livox ROS2 驱动
+    -> FAST-LIO 实时里程计
+    -> drone_bridge 坐标/话题适配
+    -> MAVROS odometry
+    -> PX4 vehicle_visual_odometry
+    -> EKF2 融合外部水平位置和 yaw
+    -> 给 Position 模式定点使用

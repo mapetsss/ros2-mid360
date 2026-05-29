@@ -1,0 +1,13 @@
+build/
+install/
+log/
+.ros/
+bag/
+*.bag
+*.db3
+*.ulg
+*.tlog
+*.pcd
+*.pyc
+__pycache__/
+*.bak_*

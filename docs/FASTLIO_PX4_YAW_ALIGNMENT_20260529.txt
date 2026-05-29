@@ -1,0 +1,112 @@
+FAST-LIO 到 PX4 EV yaw 对齐记录
+===============================
+
+日期: 2026-05-29
+
+一、问题现象
+------------
+
+罗盘重新校准后，FAST-LIO 自身里程计稳定，但 EV yaw 与 PX4 当前 heading 仍然
+没有对齐。
+
+校准后只读采样结果:
+
+  FAST-LIO yaw: 约 -7.9 deg
+  /mavros/odometry/out yaw: 约 -9.2 deg
+  /mavros/local_position/odom yaw: 约 167.0 deg
+
+差值:
+
+  EV yaw - PX4 heading: 约 -176 deg
+
+这说明 EV yaw 和 PX4 heading 近似反向，不能直接开启 EV yaw 融合。
+
+
+二、修改内容
+------------
+
+修改文件:
+
+  /home/banana/fastlio_ws/src/drone_bridge/launch/fastlio_to_px4_odom.launch.py
+
+修改参数:
+
+  parent_yaw_deg: 0.0 -> 176.0
+
+该参数用于在 drone_bridge 中对 FAST-LIO world/parent yaw 做固定偏置修正，
+使 /mavros/odometry/out 的 yaw 与 PX4 当前 heading 对齐。
+
+修改前已备份原文件:
+
+  /home/banana/fastlio_ws/src/drone_bridge/launch/fastlio_to_px4_odom.launch.py.bak_20260529_yaw0
+
+
+三、验证命令
+------------
+
+编译:
+
+  source /opt/ros/humble/setup.bash
+  colcon build --packages-select drone_bridge --symlink-install
+
+启动验证:
+
+  source /opt/ros/humble/setup.bash
+  source /home/banana/fastlio_ws/install/setup.bash
+  ros2 launch drone_bridge fastlio_to_px4_odom.launch.py
+  ros2 launch mavros px4.launch fcu_url:=/dev/ttyUSB0:921600
+
+验证过程中未执行解锁、起飞、Offboard、模式切换或电机相关操作。
+
+
+四、修改后结果
+--------------
+
+MAVROS 状态:
+
+  connected: True
+  armed: False
+  mode: AUTO.LOITER
+
+修改后只读采样:
+
+  /mavros/odometry/out yaw: 约 166.0 deg
+  /mavros/local_position/odom yaw: 约 166.7 deg
+
+差值:
+
+  EV yaw - PX4 heading: 约 -0.64 deg
+
+结论:
+
+  parent_yaw_deg = 176.0 后，EV yaw 与 PX4 heading 基本对齐。
+
+
+五、测试结果
+------------
+
+drone_bridge 单元测试:
+
+  4 passed
+  1 skipped
+  0 failures
+
+
+六、后续建议
+------------
+
+如果要重新启用 EV yaw 融合，可将 EKF2_EV_CTRL 从 3 调回 11 后，再检查:
+
+  listener estimator_aid_src_ev_yaw 5
+  listener estimator_status_flags 5
+  listener vehicle_local_position 5
+
+目标状态:
+
+  cs_ev_yaw = True
+  estimator_aid_src_ev_yaw.fused = True
+  innovation_rejected = False
+  test_ratio 不为 inf 且数值较小
+  heading_good_for_control = True
+
+在这些状态稳定前，不建议进入 Position 模式飞行。

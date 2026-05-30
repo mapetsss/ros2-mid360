@@ -1,0 +1,43 @@
+# CMake / build artifacts
+build/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+*.cmake.user
+
+# Compiled objects and libraries
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+*.d
+
+# Logs and runtime output
+*.log
+logs/
+log/
+*.pcd
+*.csv
+
+# Editor and IDE local state
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Ubuntu / desktop metadata
+.DS_Store
+Thumbs.db
+
+# Local backups and temporary files
+*.bak
+*.bak_*
+*.tmp
+*.temp

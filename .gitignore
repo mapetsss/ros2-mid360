@@ -1,13 +1,65 @@
+# ROS2 / colcon workspace artifacts
 build/
 install/
 log/
 .ros/
+.colcon/
+
+# Runtime data, bags, maps, and flight logs
 bag/
+bags/
+rosbag2_*/
 *.bag
 *.db3
+*.mcap
 *.ulg
 *.tlog
 *.pcd
-*.pyc
+*.ply
+
+# FAST-LIO / mapping generated logs
+src/FAST_LIO_ROS2/Log/*.txt
+src/FAST_LIO_ROS2/PCD/*.pcd
+
+# Python artifacts
 __pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+*.egg-info/
+
+# C / C++ / CMake build artifacts
+CMakeCache.txt
+CMakeFiles/
+cmake-build-*/
+compile_commands.json
+*.o
+*.obj
+*.so
+*.so.*
+*.a
+*.la
+*.lo
+*.d
+
+# Editor and IDE local state
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Ubuntu / desktop metadata
+.DS_Store
+Thumbs.db
+
+# Local backups and temporary files
+*.bak
 *.bak_*
+*.tmp
+*.temp

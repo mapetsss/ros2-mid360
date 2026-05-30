@@ -1,0 +1,9 @@
+[submodule "src/FAST_LIO_ROS2/ikd-Tree"]
+	path = src/FAST_LIO_ROS2/ikd-Tree
+	url = https://github.com/hku-mars/ikd-Tree.git
+[submodule "src/FAST_LIO_ROS2/include/ikd-Tree"]
+	path = src/FAST_LIO_ROS2/include/ikd-Tree
+	url = https://github.com/hku-mars/ikd-Tree.git
+[submodule "src/livox_ros_driver2"]
+	path = src/livox_ros_driver2
+	url = https://github.com/Livox-SDK/livox_ros_driver2.git
